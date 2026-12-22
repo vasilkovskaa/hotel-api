@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Hotel.Api/Hotel.Api.csproj" />
+  <Project Path="Hotel.DAL/Hotel.DAL.csproj" />
+</Solution>
