@@ -4,6 +4,8 @@ using Hotel.DAL.Data;
 using Hotel.DAL.Entities;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Hotel.Api.Errors;
+using Hotel.Api.Extensions;
 
 namespace Hotel.Api.Controllers;
 
@@ -12,30 +14,61 @@ namespace Hotel.Api.Controllers;
 public class RoomsController(AppDbContext db) : ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<List<RoomDto>>> GetAll()
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<PagedResult<RoomListItemDto>>> GetAll(
+        [FromQuery] RoomQuery query, CancellationToken ct)
     {
-        var rooms = await db.Rooms.AsNoTracking()
-            .OrderBy(r => r.Floor).ThenBy(r => r.Number)
-            .ToListAsync();
-        return rooms.Select(r => r.ToDto()).ToList();
+        IQueryable<Room> rooms = db.Rooms;
+
+        if (query.RoomTypeId is not null)
+            rooms = rooms.Where(r => r.RoomTypeId == query.RoomTypeId);
+
+        if (query.MinCapacity is not null)
+            rooms = rooms.Where(r => r.Capacity >= query.MinCapacity);
+
+        var sorted = (query.SortBy, query.Desc) switch
+        {
+            ("pricePerNight", false) => rooms.OrderBy(r => r.PricePerNight),
+            ("pricePerNight", true) => rooms.OrderByDescending(r => r.PricePerNight),
+            (_, true) => rooms.OrderByDescending(r => r.Floor),
+            _ => rooms.OrderBy(r => r.Floor)
+        };
+
+        return await sorted
+            .ThenBy(r => r.Id)
+            .Select(r => new RoomListItemDto(
+                r.Id, r.Number, r.RoomType.Name, r.Floor, r.PricePerNight, r.Capacity))
+            .ToPagedResultAsync(query, ct);
     }
 
     [HttpGet("{id:int}")]
-    public async Task<ActionResult<RoomDto>> GetById(int id)
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<RoomDetailsDto>> GetById(int id, CancellationToken ct)
     {
-        var room = await db.Rooms.FindAsync(id);
-        if (room is null) return NotFound();
-        return room.ToDto();
+        var room = await db.Rooms
+            .Where(r => r.Id == id)
+            .Select(r => new RoomDetailsDto(
+                r.Id, r.Number, r.Floor, r.PricePerNight, r.Capacity,
+                r.RoomTypeId, r.RoomType.Name))
+            .FirstOrDefaultAsync(ct);
+
+        return room ?? throw new NotFoundException("Номер", id);
     }
 
     [HttpPost]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<RoomDto>> Create(SaveRoomDto dto)
     {
         if (!await db.RoomTypes.AnyAsync(t => t.Id == dto.RoomTypeId))
-            return Problem("Такого типу номера не існує.", statusCode: 404);
+            throw new NotFoundException("Тип номера", dto.RoomTypeId);
 
         if (await db.Rooms.AnyAsync(r => r.Number == dto.Number))
-            return Problem($"Номер кімнати {dto.Number} вже зайнятий.", statusCode: 409);
+            throw new ConflictException($"Номер кімнати {dto.Number} вже зайнятий.");
 
         var room = new Room();
         room.Apply(dto);
@@ -46,16 +79,20 @@ public class RoomsController(AppDbContext db) : ControllerBase
     }
 
     [HttpPut("{id:int}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Update(int id, SaveRoomDto dto)
     {
-        var room = await db.Rooms.FindAsync(id);
-        if (room is null) return NotFound();
+        var room = await db.Rooms.FindAsync(id)
+            ?? throw new NotFoundException("Номер", id);
 
         if (!await db.RoomTypes.AnyAsync(t => t.Id == dto.RoomTypeId))
-            return Problem("Такого типу номера не існує.", statusCode: 404);
+            throw new NotFoundException("Тип номера", dto.RoomTypeId);
 
         if (await db.Rooms.AnyAsync(r => r.Number == dto.Number && r.Id != id))
-            return Problem($"Номер кімнати {dto.Number} вже зайнятий.", statusCode: 409);
+            throw new ConflictException($"Номер кімнати {dto.Number} вже зайнятий.");
 
         room.Apply(dto);
         await db.SaveChangesAsync();
@@ -63,13 +100,16 @@ public class RoomsController(AppDbContext db) : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Delete(int id)
     {
-        var room = await db.Rooms.FindAsync(id);
-        if (room is null) return NotFound();
+        var room = await db.Rooms.FindAsync(id)
+            ?? throw new NotFoundException("Номер", id);
 
         if (await db.Rooms.AnyAsync(r => r.Id == id && r.BookingRooms.Any()))
-            return Problem("Не можна видалити номер, який є в бронюваннях.", statusCode: 409);
+            throw new ConflictException("Не можна видалити номер, який є в бронюваннях.");
 
         db.Rooms.Remove(room);
         await db.SaveChangesAsync();

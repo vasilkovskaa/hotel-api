@@ -1,4 +1,5 @@
 using Hotel.Api.Dtos;
+using Hotel.Api.Errors;
 using Hotel.Api.Mappings;
 using Hotel.DAL.Data;
 using Hotel.DAL.Entities;
@@ -12,6 +13,7 @@ namespace Hotel.Api.Controllers;
 public class RoomTypesController(AppDbContext db) : ControllerBase
 {
     [HttpGet]
+    [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<ActionResult<List<RoomTypeDto>>> GetAll()
     {
         var types = await db.RoomTypes.AsNoTracking().OrderBy(t => t.Name).ToListAsync();
@@ -19,17 +21,22 @@ public class RoomTypesController(AppDbContext db) : ControllerBase
     }
 
     [HttpGet("{id:int}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<RoomTypeDto>> GetById(int id)
     {
-        var type = await db.RoomTypes.FindAsync(id);
-        if (type is null) return NotFound();
+        var type = await db.RoomTypes.FindAsync(id)
+            ?? throw new NotFoundException("Тип номера", id);
         return type.ToDto();
     }
 
     [HttpGet("{id:int}/rooms")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<List<RoomDto>>> GetRooms(int id)
     {
-        if (!await db.RoomTypes.AnyAsync(t => t.Id == id)) return NotFound();
+        if (!await db.RoomTypes.AnyAsync(t => t.Id == id))
+            throw new NotFoundException("Тип номера", id);
 
         var rooms = await db.Rooms.AsNoTracking()
             .Where(r => r.RoomTypeId == id)
@@ -39,10 +46,13 @@ public class RoomTypesController(AppDbContext db) : ControllerBase
     }
 
     [HttpPost]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<RoomTypeDto>> Create(SaveRoomTypeDto dto)
     {
         if (await db.RoomTypes.AnyAsync(t => t.Name == dto.Name))
-            return Problem("Тип номера з такою назвою вже існує.", statusCode: 409);
+            throw new ConflictException("Тип номера з такою назвою вже існує.");
 
         var type = new RoomType();
         type.Apply(dto);
@@ -53,13 +63,17 @@ public class RoomTypesController(AppDbContext db) : ControllerBase
     }
 
     [HttpPut("{id:int}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Update(int id, SaveRoomTypeDto dto)
     {
-        var type = await db.RoomTypes.FindAsync(id);
-        if (type is null) return NotFound();
+        var type = await db.RoomTypes.FindAsync(id)
+            ?? throw new NotFoundException("Тип номера", id);
 
         if (await db.RoomTypes.AnyAsync(t => t.Name == dto.Name && t.Id != id))
-            return Problem("Тип номера з такою назвою вже існує.", statusCode: 409);
+            throw new ConflictException("Тип номера з такою назвою вже існує.");
 
         type.Apply(dto);
         await db.SaveChangesAsync();
@@ -67,13 +81,16 @@ public class RoomTypesController(AppDbContext db) : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Delete(int id)
     {
-        var type = await db.RoomTypes.FindAsync(id);
-        if (type is null) return NotFound();
+        var type = await db.RoomTypes.FindAsync(id)
+            ?? throw new NotFoundException("Тип номера", id);
 
         if (await db.Rooms.AnyAsync(r => r.RoomTypeId == id))
-            return Problem("Не можна видалити тип, поки в ньому є номери.", statusCode: 409);
+            throw new ConflictException("Не можна видалити тип, поки в ньому є номери.");
 
         db.RoomTypes.Remove(type);
         await db.SaveChangesAsync();
